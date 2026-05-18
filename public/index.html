@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flipkart Review Link Extractor</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="container">
+        <h1>Flipkart Review Link Extractor</h1>
+        <p class="subtitle">Enter a Flipkart product link to get review pages or specific reviews</p>
+        
+        <div class="input-section">
+            <div class="input-group">
+                <label for="productUrl">Product Link</label>
+                <input type="text" id="productUrl" placeholder="Paste Flipkart product link here..." autocomplete="off">
+            </div>
+
+            <div class="input-group">
+                <label for="reviewerName">Reviewer Name (Optional)</label>
+                <input type="text" id="reviewerName" placeholder="Enter person's name to find their review..." autocomplete="off">
+            </div>
+
+            <div class="button-group">
+                <button id="convertBtn">Get General Review Link</button>
+                <button id="searchBtn" class="secondary">Find Specific Review</button>
+            </div>
+        </div>
+
+        <div id="loading" class="hidden">
+            <div class="spinner"></div>
+            <span id="loadingText">Processing...</span>
+        </div>
+
+        <div id="resultArea" class="hidden">
+            <h3 id="resultTitle">Review Link:</h3>
+            <div class="result-box">
+                <input type="text" id="reviewUrl" readonly>
+                <button id="copyBtn">Copy</button>
+            </div>
+            <a id="openBtn" href="#" target="_blank" class="open-link">Open in New Tab</a>
+        </div>
+
+        <div id="errorArea" class="hidden error"></div>
+    </div>
+    <script src="script.js"></script>
+</body>
+</html>

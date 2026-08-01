@@ -32,7 +32,11 @@ const axiosInstance = axios.create({
 });
 
 async function expandUrl(url) {
-    if (url.includes('flipkart.com/')) return url;
+    // Only skip expansion when the URL is ALREADY a product or review page.
+    // Testing the domain alone was wrong: short links live on flipkart.com too
+    // (https://dl.flipkart.com/s/XXXX), so they matched the guard and were
+    // returned unexpanded, which meant they never gained the /p/ segment.
+    if (url.includes('/p/') || url.includes('/product-reviews/')) return url;
     try {
         const response = await axiosInstance.get(url, { maxRedirects: 10 });
         return response.request.res?.responseUrl || response.config?.url || url;
@@ -154,7 +158,9 @@ app.post('/expand-url', async (req, res) => {
 
 app.post('/find-reviewer', async (req, res) => {
     let { url, name, page = 1 } = req.body;
-    if (!url || !name) return res.status(400).json({ error: 'URL and Name are required' });
+    // `fatal` marks a rejection that re-requesting cannot fix, so the client
+    // aborts immediately instead of retrying and blaming Flipkart for blocking.
+    if (!url || !name) return res.status(400).json({ error: 'URL and Name are required', fatal: true });
 
     page = Math.max(1, parseInt(page, 10) || 1);
 
@@ -164,7 +170,8 @@ app.post('/find-reviewer', async (req, res) => {
 
         if (!baseUrl.includes('/product-reviews/')) {
             return res.status(400).json({
-                error: 'Please use a Flipkart product link containing /p/ in the URL.'
+                error: `Could not resolve this to a Flipkart product page (got: ${baseUrl}). Use a link containing /p/, or open the short link in a browser and paste the full URL.`,
+                fatal: true
             });
         }
 
@@ -254,18 +261,11 @@ app.post('/find-reviewer', async (req, res) => {
         }
 
         // ── End-of-reviews detection ─────────────────────────────────────────────
-        const lowerHtml = html.toLowerCase();
-        const hasReviewContent =
-            lowerHtml.includes('verified purchase') ||
-            lowerHtml.includes('helpful') ||
-            permalinks.length > 0;
-
-        const isEndPage = !hasReviewContent && (
-            lowerHtml.includes('no reviews') ||
-            lowerHtml.includes('be the first to review') ||
-            lowerHtml.includes('0 reviews') ||
-            lowerHtml.includes('end of results')
-        );
+        // A page that parses to zero reviewer names AND zero permalinks is past the
+        // last page of reviews. Phrase-matching ("no reviews", "end of results") was
+        // unreliable — Flipkart renders empty review widgets without any such text.
+        const hasReviews = names.length > 0 || permalinks.length > 0;
+        const isEndPage = !hasReviews;
 
         const nameFoundOnPage = !!foundReviewerName;
         const reviewUrl = foundPermalink || (nameFoundOnPage ? pageUrl : null);
@@ -279,7 +279,9 @@ app.post('/find-reviewer', async (req, res) => {
             reviewerName: foundReviewerName,
             currentPage: page,
             endOfReviews: isEndPage,
+            hasReviews,
             permalinkCount: permalinks.length,
+            nameCount: names.length,
         });
 
     } catch (error) {
@@ -288,7 +290,14 @@ app.post('/find-reviewer', async (req, res) => {
         const msg = statusCode === 429
             ? 'Flipkart rate-limited the request. Please wait a moment and try again.'
             : 'Request failed. Flipkart may have blocked the request. Please try again.';
-        res.status(500).json({ error: msg });
+        // `blocked` lets the client tell throttling apart from a genuinely empty page —
+        // both yield zero reviews, but only one means "end of reviews".
+        res.status(500).json({
+            error: msg,
+            blocked: statusCode === 403 || statusCode === 429,
+            statusCode,
+            currentPage: page,
+        });
     }
 });
 

@@ -13,6 +13,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const errorArea = document.getElementById('errorArea');
     const loading = document.getElementById('loading');
     const loadingText = document.getElementById('loadingText');
+    const stopBtn = document.getElementById('stopBtn');
+
+    // Set by an in-flight search so the Stop button can cancel it; null when idle.
+    let onStop = null;
 
     if (window.location.protocol === 'file:') {
         showError('Warning: Open via http://localhost:3000, not directly as a file.');
@@ -56,18 +60,33 @@ document.addEventListener('DOMContentLoaded', () => {
 
         hideError(); hideResult();
 
-        const MAX_PAGES   = 40;
-        const BATCH_SIZE  = 3;
-        const BATCH_DELAY = 800; // ms — avoids Flipkart rate-limiting
+        const BATCH_SIZE       = 3;
+        const BASE_DELAY       = 800;  // ms — avoids Flipkart rate-limiting
+        const MAX_DELAY        = 8000; // ms — ceiling for adaptive backoff
+        const MAX_PAGES        = 500;  // runaway guard only, NOT a search budget
+        const MAX_BLOCKED_RUNS = 3;    // consecutive all-error batches before giving up
 
-        let found = false;
+        // There is no page budget: the search runs until the reviewer is found or the
+        // reviews genuinely run out. `stopReason` records *why* it ended so a blocked
+        // or cancelled run is never reported as "this person didn't review it".
+        let stopReason   = null;
+        let fatalMessage = null;
+        let cancelled    = false;
+        let page         = 1;
+        let pagesSearched = 0;
+        let blockedRuns  = 0;
+        let delayMs      = BASE_DELAY;
+
+        onStop = () => { cancelled = true; };
 
         try {
-            for (let page = 1; page <= MAX_PAGES && !found; page += BATCH_SIZE) {
-                const endPage = Math.min(page + BATCH_SIZE - 1, MAX_PAGES);
-                showLoading(`Searching pages ${page}–${endPage} of ${MAX_PAGES}...`);
+            while (!stopReason && page <= MAX_PAGES) {
+                const endPage = page + BATCH_SIZE - 1;
+                showLoading(`Searching pages ${page}–${endPage}... (${pagesSearched} scanned so far)`);
 
-                if (page > 1) await delay(BATCH_DELAY);
+                if (page > 1) await delay(delayMs);
+
+                if (cancelled) { stopReason = 'cancelled'; break; }
 
                 const promises = [];
                 for (let i = page; i <= endPage; i++) {
@@ -85,11 +104,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 const results = await Promise.all(promises);
                 results.sort((a, b) => (a.currentPage || 0) - (b.currentPage || 0));
 
-                let endOfReviewsConfirmed = false;
+                const ok = results.filter(d => !d.error);
+                pagesSearched += ok.length;
 
                 for (const data of results) {
                     if (data.error) {
-                        console.warn(`Page ${data.currentPage} error:`, data.error);
+                        console.warn(`Page ${data.currentPage} error:`, data.error, data.statusCode || '');
+                        // A fatal rejection (bad/unresolvable link) will fail identically
+                        // on every page — stop now and surface the real reason rather
+                        // than grinding through batches and calling it "blocked".
+                        if (data.fatal) { fatalMessage = data.error; stopReason = 'fatal'; break; }
                         continue;
                     }
 
@@ -100,7 +124,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             `Found review by "${name}" — page ${data.currentPage}:`,
                             data.reviewUrl
                         );
-                        found = true;
+                        stopReason = 'found';
                         break;
                     }
 
@@ -110,27 +134,59 @@ document.addEventListener('DOMContentLoaded', () => {
                             `Found "${reviewerName}" on page ${data.currentPage} (review permalink not available — link opens that page):`,
                             data.reviewUrl
                         );
-                        found = true;
+                        stopReason = 'found';
                         break;
                     }
+                }
+                if (stopReason) break;
 
-                    if (data.endOfReviews) endOfReviewsConfirmed = true;
+                // Every page in the batch errored — back off and count it as a blocked run.
+                if (ok.length === 0) {
+                    blockedRuns++;
+                    delayMs = Math.min(delayMs * 2, MAX_DELAY);
+                    console.warn(`Batch ${page}–${endPage} fully failed (${blockedRuns}/${MAX_BLOCKED_RUNS}), delay now ${delayMs}ms`);
+                    if (blockedRuns >= MAX_BLOCKED_RUNS) { stopReason = 'blocked'; break; }
+                } else {
+                    blockedRuns = 0;
+                    delayMs = BASE_DELAY;
+
+                    // Only trust end-of-reviews when the WHOLE batch came back clean and
+                    // empty. A partial batch is inconclusive — one transient failure must
+                    // not end the search.
+                    if (ok.length === BATCH_SIZE && ok.every(d => d.endOfReviews)) {
+                        stopReason = 'end';
+                        break;
+                    }
                 }
 
-                if (!found && endOfReviewsConfirmed) {
-                    showError(`Reached the end of reviews without finding "${reviewerName}". They may not have reviewed this product.`);
-                    break;
-                }
+                if (cancelled) { stopReason = 'cancelled'; break; }
+                page += BATCH_SIZE;
             }
+
+            if (!stopReason) stopReason = 'guard';
         } catch {
-            showError('Search failed due to a connection error. Please try again.');
+            stopReason = 'connection';
         } finally {
+            onStop = null;
             hideLoading();
-            if (!found && errorArea.classList.contains('hidden')) {
-                showError(`Could not find a review by "${reviewerName}" in the first ${MAX_PAGES} pages.`);
+
+            if (stopReason === 'fatal') {
+                showError(fatalMessage);
+            } else if (stopReason === 'end') {
+                showError(`Searched all ${pagesSearched} pages of reviews — no review by "${reviewerName}". They may not have reviewed this product.`);
+            } else if (stopReason === 'blocked') {
+                showError(`Flipkart is blocking requests — try again in a few minutes. "${reviewerName}" may still have a review (searched ${pagesSearched} pages).`);
+            } else if (stopReason === 'cancelled') {
+                showError(`Stopped after ${pagesSearched} pages.`);
+            } else if (stopReason === 'guard') {
+                showError(`Stopped at the ${MAX_PAGES}-page safety limit after ${pagesSearched} pages. "${reviewerName}" was not found in that range.`);
+            } else if (stopReason === 'connection') {
+                showError('Search failed due to a connection error. Please try again.');
             }
         }
     });
+
+    stopBtn.addEventListener('click', () => { if (onStop) onStop(); });
 
     copyBtn.addEventListener('click', () => {
         reviewUrlInput.select();
@@ -184,10 +240,13 @@ document.addEventListener('DOMContentLoaded', () => {
         loading.classList.remove('hidden');
         convertBtn.disabled = true;
         searchBtn.disabled = true;
+        // Only a cancellable search sets onStop — never disable it, it's the way out.
+        stopBtn.classList.toggle('hidden', !onStop);
     }
 
     function hideLoading() {
         loading.classList.add('hidden');
+        stopBtn.classList.add('hidden');
         convertBtn.disabled = false;
         searchBtn.disabled = false;
     }

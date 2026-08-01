@@ -37,6 +37,13 @@ body {
     text-align: center;
 }
 
+.app-logo {
+    display: block;
+    width: 52px;
+    height: 52px;
+    margin: 0 auto 12px;
+}
+
 h1 {
     font-size: 24px;
     margin-bottom: 10px;
@@ -117,8 +124,11 @@ button:disabled {
     cursor: not-allowed;
 }
 
+/* Utility class — must beat any layout rule the element normally carries,
+   including ID selectors like #loading (which otherwise wins on specificity
+   and leaves "hidden" elements permanently on screen). */
 .hidden {
-    display: none;
+    display: none !important;
 }
 
 .result-box {
@@ -154,24 +164,57 @@ button:disabled {
 
 #loading {
     display: flex;
-    align-items: center;
-    justify-content: center;
+    flex-direction: column;
     gap: 10px;
     margin: 20px 0;
 }
 
-.spinner {
-    width: 20px;
-    height: 20px;
-    border: 3px solid #f3f3f3;
-    border-top: 3px solid var(--primary);
-    border-radius: 50%;
-    animation: spin 1s linear infinite;
+.loading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 14px;
+    color: var(--text-light);
 }
 
-@keyframes spin {
-    0% { transform: rotate(0deg); }
-    100% { transform: rotate(360deg); }
+/* Override the global `button { flex: 1 }` so Stop doesn't stretch across the
+   row and shove the status text aside. */
+#stopBtn {
+    flex: 0 0 auto;
+    padding: 6px 14px;
+    font-size: 13px;
+}
+
+/* Indeterminate bar: a search has no page limit, so there is no percentage to
+   report — the sweep signals "still working" while the status text carries the
+   actual page counts. */
+.progress-track {
+    height: 4px;
+    background-color: #e4e7ec;
+    border-radius: 999px;
+    overflow: hidden;
+}
+
+.progress-fill {
+    width: 40%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--primary), var(--secondary));
+    animation: sweep 1.4s ease-in-out infinite;
+}
+
+@keyframes sweep {
+    0%   { transform: translateX(-100%); }
+    100% { transform: translateX(250%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .progress-fill {
+        animation: none;
+        width: 100%;
+        opacity: 0.65;
+    }
 }
 
 @media (max-width: 480px) {

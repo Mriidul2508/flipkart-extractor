@@ -5,9 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Flipkart Review Link Extractor</title>
     <link rel="stylesheet" href="style.css">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 </head>
 <body>
     <div class="container">
+        <img src="/favicon.svg" class="app-logo" alt="">
         <h1>Flipkart Review Link Extractor</h1>
         <p class="subtitle">Enter a Flipkart product link to get review pages or specific reviews</p>
         
@@ -29,8 +31,11 @@
         </div>
 
         <div id="loading" class="hidden">
-            <div class="spinner"></div>
-            <span id="loadingText">Processing...</span>
+            <div class="loading-row">
+                <span id="loadingText">Processing...</span>
+                <button id="stopBtn" class="secondary hidden">Stop</button>
+            </div>
+            <div class="progress-track"><div class="progress-fill"></div></div>
         </div>
 
         <div id="resultArea" class="hidden">

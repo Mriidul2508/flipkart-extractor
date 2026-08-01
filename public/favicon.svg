@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Flipkart Review Link Extractor">
+  <defs>
+    <linearGradient id="badge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a8cff"/>
+      <stop offset="1" stop-color="#1b3fa8"/>
+    </linearGradient>
+    <linearGradient id="star" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffb020"/>
+      <stop offset="1" stop-color="#fb641b"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Badge -->
+  <rect width="64" height="64" rx="15" fill="url(#badge)"/>
+
+  <!-- Magnifier handle, drawn first so the ring overlaps its top end -->
+  <path d="M38.5 38.5 L52 52" stroke="#ffffff" stroke-width="7" stroke-linecap="round"/>
+
+  <!-- Lens: solid white disc gives the star a clean field at 16px -->
+  <circle cx="27" cy="27" r="16.5" fill="#ffffff"/>
+
+  <!-- Star: regular 5-point, centred on the lens at (27,27).
+       Outer vertices on r=11.5 every 72deg from -90deg, inner on r=4.8 offset 36deg. -->
+  <path fill="url(#star)" d="M27 15.5 L29.82 23.12 L37.94 23.45 L31.57 28.48 L33.76 36.3
+    L27 31.8 L20.24 36.3 L22.43 28.48 L16.06 23.45 L24.18 23.12 Z"/>
+</svg>

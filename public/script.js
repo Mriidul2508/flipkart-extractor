@@ -60,63 +60,85 @@ document.addEventListener('DOMContentLoaded', () => {
 
         hideError(); hideResult();
 
-        const BATCH_SIZE       = 3;
-        const BASE_DELAY       = 800;  // ms — avoids Flipkart rate-limiting
-        const MAX_DELAY        = 8000; // ms — ceiling for adaptive backoff
-        const MAX_PAGES        = 500;  // runaway guard only, NOT a search budget
-        const MAX_BLOCKED_RUNS = 3;    // consecutive all-error batches before giving up
+        const BATCH_SIZE      = 3;
+        const BASE_DELAY      = 800;   // ms — avoids Flipkart rate-limiting
+        const MAX_DELAY       = 30000; // ms — ceiling for adaptive backoff
+        const MAX_PAGES       = 5000;  // runaway guard only, NOT a search budget
+        const BLOCK_BUDGET_MS = 10 * 60 * 1000; // total time spent waiting out blocks
 
-        // There is no page budget: the search runs until the reviewer is found or the
-        // reviews genuinely run out. `stopReason` records *why* it ended so a blocked
-        // or cancelled run is never reported as "this person didn't review it".
-        let stopReason   = null;
-        let fatalMessage = null;
-        let cancelled    = false;
-        let page         = 1;
+        // Every review page gets searched. The loop ends only when the reviewer is
+        // found, the reviews genuinely run out, you press Stop, or Flipkart blocks
+        // for BLOCK_BUDGET_MS straight. `stopReason` records which, so a blocked or
+        // cancelled run is never reported as "this person didn't review it".
+        let stopReason    = null;
+        let fatalMessage  = null;
+        let cancelled     = false;
+        let page          = 1;
         let pagesSearched = 0;
-        let blockedRuns  = 0;
-        let delayMs      = BASE_DELAY;
+        let blockedMs     = 0;
+        let delayMs       = BASE_DELAY;
+        let firstRequest  = true;
 
         onStop = () => { cancelled = true; };
+
+        const fetchPage = (i) =>
+            fetch('/find-reviewer', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url: inputUrl, name: reviewerName, page: i })
+            })
+            .then(r => r.json())
+            .then(d => ({ ...d, currentPage: d.currentPage || i }))
+            .catch(e => ({ error: e.message, currentPage: i }));
 
         try {
             while (!stopReason && page <= MAX_PAGES) {
                 const endPage = page + BATCH_SIZE - 1;
-                showLoading(`Searching pages ${page}–${endPage}... (${pagesSearched} scanned so far)`);
+                const done = [];
+                let pending = [];
+                for (let i = page; i <= endPage; i++) pending.push(i);
 
-                if (page > 1) await delay(delayMs);
+                // Retry only the pages that failed, and do not advance until every
+                // page in the batch has actually been read. Skipping a failed page
+                // would leave a silent gap in coverage.
+                while (pending.length && !stopReason) {
+                    const waiting = blockedMs > 0 ? ` — retrying ${pending.length}, waiting ${Math.round(delayMs / 1000)}s` : '';
+                    showLoading(`Searching pages ${page}–${endPage}...${waiting} (${pagesSearched} scanned)`);
 
-                if (cancelled) { stopReason = 'cancelled'; break; }
+                    if (!firstRequest) await delay(delayMs);
+                    firstRequest = false;
 
-                const promises = [];
-                for (let i = page; i <= endPage; i++) {
-                    promises.push(
-                        fetch('/find-reviewer', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ url: inputUrl, name: reviewerName, page: i })
-                        })
-                        .then(r => r.json())
-                        .catch(e => ({ error: e.message, currentPage: i }))
-                    );
-                }
+                    if (cancelled) { stopReason = 'cancelled'; break; }
 
-                const results = await Promise.all(promises);
-                results.sort((a, b) => (a.currentPage || 0) - (b.currentPage || 0));
+                    const results = await Promise.all(pending.map(fetchPage));
 
-                const ok = results.filter(d => !d.error);
-                pagesSearched += ok.length;
+                    const fatal = results.find(d => d.fatal);
+                    if (fatal) { fatalMessage = fatal.error; stopReason = 'fatal'; break; }
 
-                for (const data of results) {
-                    if (data.error) {
-                        console.warn(`Page ${data.currentPage} error:`, data.error, data.statusCode || '');
-                        // A fatal rejection (bad/unresolvable link) will fail identically
-                        // on every page — stop now and surface the real reason rather
-                        // than grinding through batches and calling it "blocked".
-                        if (data.fatal) { fatalMessage = data.error; stopReason = 'fatal'; break; }
-                        continue;
+                    const ok = results.filter(d => !d.error);
+                    done.push(...ok);
+                    pagesSearched += ok.length;
+
+                    pending = results.filter(d => d.error).map(d => d.currentPage);
+
+                    if (pending.length) {
+                        results.filter(d => d.error).forEach(d =>
+                            console.warn(`Page ${d.currentPage} error:`, d.error, d.statusCode || ''));
+                        blockedMs += delayMs;
+                        delayMs = Math.min(delayMs * 2, MAX_DELAY);
+                        if (blockedMs >= BLOCK_BUDGET_MS) { stopReason = 'blocked'; break; }
+                    } else {
+                        blockedMs = 0;
+                        delayMs = BASE_DELAY;
                     }
+                }
+                if (stopReason) break;
 
+                // Earliest page wins, so a match is deterministic regardless of the
+                // order the parallel requests happened to resolve in.
+                done.sort((a, b) => a.currentPage - b.currentPage);
+
+                for (const data of done) {
                     // Exact match — got the specific review permalink
                     if (data.found && data.reviewUrl) {
                         const name = data.reviewerName || reviewerName;
@@ -140,24 +162,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 if (stopReason) break;
 
-                // Every page in the batch errored — back off and count it as a blocked run.
-                if (ok.length === 0) {
-                    blockedRuns++;
-                    delayMs = Math.min(delayMs * 2, MAX_DELAY);
-                    console.warn(`Batch ${page}–${endPage} fully failed (${blockedRuns}/${MAX_BLOCKED_RUNS}), delay now ${delayMs}ms`);
-                    if (blockedRuns >= MAX_BLOCKED_RUNS) { stopReason = 'blocked'; break; }
-                } else {
-                    blockedRuns = 0;
-                    delayMs = BASE_DELAY;
-
-                    // Only trust end-of-reviews when the WHOLE batch came back clean and
-                    // empty. A partial batch is inconclusive — one transient failure must
-                    // not end the search.
-                    if (ok.length === BATCH_SIZE && ok.every(d => d.endOfReviews)) {
-                        stopReason = 'end';
-                        break;
-                    }
-                }
+                // The batch is complete by construction now, so an all-empty batch is
+                // a trustworthy end-of-reviews signal.
+                if (done.every(d => d.endOfReviews)) { stopReason = 'end'; break; }
 
                 if (cancelled) { stopReason = 'cancelled'; break; }
                 page += BATCH_SIZE;
@@ -175,7 +182,7 @@ document.addEventListener('DOMContentLoaded', () => {
             } else if (stopReason === 'end') {
                 showError(`Searched all ${pagesSearched} pages of reviews — no review by "${reviewerName}". They may not have reviewed this product.`);
             } else if (stopReason === 'blocked') {
-                showError(`Flipkart is blocking requests — try again in a few minutes. "${reviewerName}" may still have a review (searched ${pagesSearched} pages).`);
+                showError(`Flipkart blocked requests for 10 minutes straight, so the search could not finish. "${reviewerName}" may still have a review (searched ${pagesSearched} pages). Try again later.`);
             } else if (stopReason === 'cancelled') {
                 showError(`Stopped after ${pagesSearched} pages.`);
             } else if (stopReason === 'guard') {
